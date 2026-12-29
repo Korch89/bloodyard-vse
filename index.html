@@ -1,0 +1,595 @@
+<!DOCTYPE html>
+<html lang="en">
+	<head>
+<script>
+globalThis.bloodyardVer = "0efa7e823c42531a4d29a0f2";
+globalThis.bloodyardBuild = "29.12.2026 17:29, dee91e6, \u0432\u0441\u0435 \u043a\u043b\u044e\u0447\u0438";
+// Загрузка, которой не страшны обрывы: VPN и мобильная связь роняют часть соединений, а браузер сам их не повторяет.
+// Файлы едут кусками по 2 МБ. Кусок, который замолчал, просим снова с того же места. Готовые куски лежат в памяти браузера:
+// обновил страницу - едем дальше, а не с нуля. FILES ставит tools/build_web.sh: из чего файл сложен, размеры и отпечатки кусков.
+(() => {
+	const FILES = {"index.pck": {"parts": [{"name": "index.pck.1", "size": 62914560, "sums": ["2397457ea9bd", "c15132962f96", "0a0f44dc853d", "7997e5cc3f54", "9bccb4e4b27f", "336dab37851f", "c408e5926092", "4b8bd7f405bc", "52d91cada3c0", "76b90f326cf4", "5c2fa4169fce", "41d1daeed687", "f356018bf119", "4f809bba77c5", "74aaef823612", "a94016feccb8", "35c287d4bc40", "81171dc5c6a0", "d1f552166a3f", "2f2e130804ca", "13a77a225dc7", "3c537cf3cf5d", "f85f64e5f4f2", "a18a91caf582", "5539bc52f157", "1237fe20ae57", "63efb0e599b5", "87874db799c6", "3223ebc79969", "008b3387894c"]}, {"name": "index.pck.2", "size": 56536784, "sums": ["a8508e84acd0", "aad24790beb4", "26980757bd82", "02f03ab9e990", "336b5d4e5fac", "e0eb70911e17", "df2b7a110dbd", "bff966d92d2b", "1c7be54c1994", "8e308d6c5de6", "08b69a7b2130", "6ac293b3fd7f", "5557ca747e77", "d151933631af", "c5e6db14410e", "af699d39dd99", "67d6be87890f", "f045f577a9d0", "73d375f10fcd", "7454907c56af", "3f55e9f8c9bb", "4578074cadf1", "b08654dfabaf", "683782f0663d", "2a51d7187586", "0e5a9d1eaddf", "c0755540a5b4"]}], "type": "application/octet-stream", "last": 0}, "index.wasm": {"parts": [{"name": "index.wasm.gz", "size": 9519862, "sums": ["b793ffceda97", "609ab9f96a2e", "68f5fe0ca687", "d6db07ee1a8a", "a3d1a9f52fb5"]}], "type": "application/wasm", "gzip": true, "last": 0}, "korch.mp4": {"parts": [{"name": "korch.mp4", "size": 1029478, "sums": ["c89e72f8e8cf"]}], "type": "video/mp4", "last": 0}, "intro.mp4": {"parts": [{"name": "intro.mp4", "size": 16440883, "sums": ["47e44cd3fc61", "ebc292d298a0", "61c13329a63d", "b9b35d4fefaa", "ab30aaf948d0", "25ba08f6f6bf", "abb7be1cb3e1", "441aa6ccbdc1"]}], "type": "video/mp4", "last": 1}}, get = window.fetch, PIECE = 2 * 1024 * 1024, LINES = 5, QUIET = 6000, TRIES = 40;
+	const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+	const here = 'bloodyard ' + new URL('.', location.href).pathname;
+	const key = (p, i) => `${p.name}?v=${p.sums[i]}&at=${i}`;
+	const store = (async () => {
+		const box = await caches.open(here), mine = new Set();
+		for (const f of Object.values(FILES)) for (const p of f.parts) p.sums.forEach((_, i) => mine.add(new URL(key(p, i), location.href).href));
+		for (const q of await box.keys()) if (!mine.has(q.url)) await box.delete(q); // куски прошлых сборок
+		return box;
+	})().catch(() => null); // в частном окне памяти может не быть
+	const sum = async (bytes) => globalThis.crypto?.subtle ? [...new Uint8Array(await crypto.subtle.digest('SHA-256', bytes))].slice(0, 6).map((b) => b.toString(16).padStart(2, '0')).join('') : null;
+	const good = async (bytes, want) => { const s = await sum(bytes); return s === null || s === want; };
+
+	// Слова поверх всего: #status движка до его запуска спрятан, и без них человек видел бы замершую полоску или чёрный экран.
+	let note = null, over = false, alien = 0, moved = performance.now();
+	const hush = () => { if (over) return; note?.remove(); note = null; };
+	const say = (text) => {
+		note?.remove();
+		note = document.createElement('div');
+		note.id = 'obryv';
+		note.style.cssText = 'position:fixed;inset:0;z-index:8;display:flex;flex-direction:column;gap:1em;align-items:center;justify-content:center;padding:8vw;background:rgba(20,16,15,.88);color:#efe6cf;font:clamp(18px,3vmin,30px)/1.5 sans-serif;text-align:center;white-space:pre-line';
+		const line = document.createElement('div'), press = document.createElement('button');
+		line.textContent = text;
+		press.textContent = 'Обновить';
+		press.style.cssText = 'font:inherit;color:inherit;background:#8c2a22;border:0;border-radius:6px;padding:.4em 1.2em;cursor:pointer';
+		press.onclick = () => { press.textContent = 'Жду связь...'; leave(); };
+		note.append(line, press);
+		(document.body ?? document.documentElement).append(note);
+	};
+	// Уходим со страницы, только когда сайт ответил: без сети браузер заменил бы её своей ошибкой, и сама она уже не ожила бы.
+	let going = false;
+	const leave = async (mine) => {
+		if (going) return;
+		going = true;
+		while (note) {
+			try { if ((await get.call(window, location.href, { cache: 'no-store', signal: AbortSignal.timeout?.(QUIET) })).ok) break; } catch { /* сети ещё нет */ }
+			await sleep(3000);
+		}
+		going = !!note; // слова ушли - загрузка пошла сама, обновлять незачем
+		if (!going) return;
+		if (mine) sessionStorage.setItem(COUNT, turns() + 1);
+		location.reload();
+	};
+	// Обновляем страницу сами, но не больше RELOADS раз подряд: счёт переживает обновление и стирается, когда игра загрузилась.
+	// Память вкладки запрещена - считать негде, тогда только слова. Адрес с ?koop= остаётся.
+	const COUNT = here + ' reloads', RELOADS = 2;
+	const turns = () => { try { const n = Number(sessionStorage.getItem(COUNT)); sessionStorage.setItem(COUNT, n); return n; } catch { return RELOADS; } };
+	const reload = (text) => {
+		const more = turns() < RELOADS;
+		say(text + (more ? '\nСайт ответит - страница обновится сама.' : '\nОбнови страницу чуть позже.'));
+		if (more) setTimeout(() => leave(true), 3000);
+	};
+	const quit = (text) => { if (!over) { over = true; reload(text); } };
+	// Не доехал index.js, см. onerror в tools/build_web.sh. silent - молчит: он ещё может доехать, поэтому не over. На телефоне это выключено, см. head_include.
+	globalThis.bloodyardLost = (silent) => silent ? reload('Связь пропала или очень медленная.') : quit('Связь пропала, игра не загрузилась.');
+	const slow = setTimeout(() => { if (!over) globalThis.bloodyardLost(true); }, 20000);
+	document.addEventListener('DOMContentLoaded', () => { clearTimeout(slow); hush(); });
+	const left = new Set(Object.keys(FILES).filter((name) => !name.endsWith('.mp4') && !FILES[name].late));
+	const loaded = (name) => { if (left.delete(name) && !left.size) try { sessionStorage.removeItem(COUNT); } catch { /* и не считали */ } };
+
+	let hurry = false; // игра дошла до волны, а её враги ещё едут
+	const grab = async (p, i, late) => {
+		const film = p.name.endsWith('.mp4'); // без ролика игра обойдётся, а без остального нет: там не сдаёмся
+		const mute = () => film || (late && !hurry); // человек уже играет: про связь молчим, пока игра не встала
+		const from = i * PIECE, all = new Uint8Array(Math.min(PIECE, p.size - from));
+		const box = await store, old = await box?.match(key(p, i)).catch(() => null);
+		if (old) {
+			const bytes = new Uint8Array(await old.arrayBuffer());
+			if (bytes.length === all.length && await good(bytes, p.sums[i])) return bytes;
+		}
+		for (let have = 0, miss = 0; film ? miss < TRIES : true; miss++) {
+			if (over) await new Promise(() => {}); // страница сейчас обновится или ждёт человека: больше не качаем
+			const stop = new AbortController(), was = have;
+			let late, none = false;
+			const alive = () => { clearTimeout(late); late = setTimeout(() => stop.abort(), QUIET); };
+			alive();
+			try {
+				// credentials через раз: у браузера это разные соединения, повтор не сядет на то же зависшее
+				const r = await get.call(window, `${p.name}?v=${p.sums[i]}`, { headers: { Range: `bytes=${from + have}-${from + all.length - 1}` }, signal: stop.signal, cache: 'no-store', credentials: miss % 2 ? 'omit' : 'same-origin' });
+				none = r.status === 404 && film; // ролика на сайте нет: игра обойдётся, ждать нечего
+				if (!mute() && (r.status === 404 || r.status === 416)) alien++; // куска на сайте больше нет
+				if (r.status !== 206 && r.status !== 200) throw new Error('HTTP ' + r.status);
+				let skip = r.status === 200 ? from + have : 0; // сервер кусками не умеет и шлёт весь файл
+				const body = r.body.getReader();
+				while (have < all.length) {
+					const { done, value } = await body.read();
+					if (done) break;
+					alive();
+					const piece = value.subarray(Math.min(skip, value.length), Math.min(value.length, skip + all.length - have));
+					skip = Math.max(0, skip - value.length);
+					all.set(piece, have);
+					have += piece.length;
+					if (!mute() && piece.length) { moved = performance.now(); if (note) hush(); }
+				}
+			} catch { /* повторим */ } finally { clearTimeout(late); stop.abort(); }
+			if (have === all.length) {
+				if (await good(all, p.sums[i])) {
+					box?.put(key(p, i), new Response(all.slice())).catch(() => {}); // места нет - и ладно
+					return all;
+				}
+				have = 0; // пришло не то: сайт как раз обновляли
+				if (!mute()) alien++;
+			} else if (have > was) miss = 0;
+			if (none) break;
+			if (!mute() && alien >= 3) quit('Игра обновилась, а страница прежняя.');
+			else if (!mute() && !note && performance.now() - moved > 15000) say('Связь пропала.\nВернётся - загрузка пойдёт дальше сама.\nДолго стоит - обнови страницу.');
+			globalThis.bloodyardRetries = (globalThis.bloodyardRetries ?? 0) + 1;
+			await sleep(Math.min(200 * (miss + 1), 3000));
+		}
+		throw new Error('Не загрузилось: ' + p.name);
+	};
+
+	const queue = [];
+	let busy = 0, rear = 0; // rear - сколько соединений у поздних пачек: все им не отдаём, иначе заставка ждала бы их
+	const next = () => {
+		while (busy < LINES) {
+			const at = queue.findIndex((job) => !job.late || rear < LINES - 2);
+			if (at < 0) break;
+			const [job] = queue.splice(at, 1);
+			busy++;
+			rear += job.late ? 1 : 0;
+			grab(job.p, job.i, job.late).then(job.ok, job.no).finally(() => { busy--; rear -= job.late ? 1 : 0; next(); });
+		}
+	};
+	const order = (f) => {
+		const jobs = f.parts.flatMap((p) => p.sums.map((_, i) => ({ p, i, last: f.last, late: f.late })));
+		const all = jobs.map((job) => new Promise((ok, no) => { job.ok = ok; job.no = no; }));
+		all.forEach((one) => one.catch(() => {})); // ошибку отдаст поток, когда дойдёт до неё
+		queue.push(...jobs);
+		moved = performance.now(); // вторая вкладка могла ждать очереди час
+		queue.sort((a, b) => a.last - b.last); // ролик подождёт, сперва игра
+		next();
+		return all;
+	};
+	// Пачки, которые едут уже во время игры, см. view/dovoz.gd: заказываем вместе с index.pck, но в очереди они последние.
+	const names = Object.keys(FILES).filter((name) => FILES[name].late), box = {};
+	if (names.length) globalThis.bloodyardLate = {
+		start() {
+			this.start = () => {};
+			for (const name of names) Promise.all(order(FILES[name])).then((all) => {
+				const whole = new Uint8Array(all.reduce((n, one) => n + one.length, 0));
+				let at = 0;
+				for (const one of all) { whole.set(one, at); at += one.length; }
+				box[name] = whole;
+			}, () => {});
+		},
+		take(n, path) { // приехала - кладём в память движка, см. правку index.js в tools/build_web.sh
+			const name = `late${n}.pck`;
+			if (!box[name]) return false;
+			globalThis.bloodyardPut(path, box[name]);
+			delete box[name];
+			return true;
+		},
+		hurry(on) { hurry = on; moved = performance.now(); if (!on) hush(); },
+	};
+	window.fetch = (what, how) => {
+		const f = Object.hasOwn(FILES, what) ? FILES[what] : null;
+		if (!f || (f.gzip && !globalThis.DecompressionStream)) return get.call(window, what, how);
+		const all = order(f);
+		if (what === 'index.pck') globalThis.bloodyardLate?.start();
+		let n = 0;
+		let body = new ReadableStream({
+			async pull(out) {
+				if (n === all.length) { loaded(what); return out.close(); }
+				const bytes = await all[n];
+				all[n++] = null;
+				out.enqueue(bytes);
+			},
+		});
+		if (f.gzip) body = body.pipeThrough(new DecompressionStream('gzip'));
+		return Promise.resolve(new Response(body, { headers: { 'Content-Type': f.type } }));
+	};
+})();
+</script>
+<script>
+// Запись забега: картинка, звук игры и голос в одном файле. Файл остаётся у игрока, никуда не уходит. Кнопки - view/zapis_view.gd.
+// Стоит в head до движка: выход звука ловим, когда движок подключает его к колонкам.
+(() => {
+	const RATE = 3e6, HIGH = 720, STEP = 30, MOST = 30 * 60, GAME = 0.15; // бит в секунду, строк, мс между кадрами, секунд самое большее, громкость игры рядом с голосом
+	const KINDS = ['video/mp4;codecs=avc1.640028,mp4a.40.2', 'video/mp4;codecs=avc1.42E01F,mp4a.40.2', 'video/webm;codecs=vp9,opus', 'video/webm;codecs=vp8,opus', 'video/webm', 'video/mp4'];
+	const outs = new Map(); // узел, который играет в колонки -> его звуковой мир
+	const plug = AudioNode.prototype.connect, pull = AudioNode.prototype.disconnect;
+	let tape = null; // идёт запись
+	AudioNode.prototype.connect = function (to, ...rest) {
+		if (to instanceof AudioDestinationNode && !(this.context instanceof OfflineAudioContext)) {
+			outs.set(this, this.context);
+			if (tape?.ctx === this.context) plug.call(this, tape.game);
+		}
+		return plug.call(this, to, ...rest);
+	};
+	AudioNode.prototype.disconnect = function (to, ...rest) {
+		if (to === undefined || to instanceof AudioDestinationNode) {
+			if (to !== undefined && outs.has(this) && tape?.ctx === this.context) try { pull.call(this, tape.game); } catch {}
+			outs.delete(this);
+		}
+		return to === undefined ? pull.call(this) : pull.call(this, to, ...rest);
+	};
+	const kind = () => KINDS.find((k) => MediaRecorder.isTypeSupported(k));
+	const stay = (e) => { e.preventDefault(); e.returnValue = ''; };
+
+	const z = globalThis.bloodyardZapis = {
+		state: '', // ask - ждём ответа про микрофон, on - пишем, save - дописываем, done - файл отдан, fail - не вышло
+		mic: '', // on, denied, none, lost - отключился посреди записи
+		file: '', size: 0, full: false,
+		can: () => !!(globalThis.MediaRecorder && HTMLCanvasElement.prototype.captureStream && kind()),
+		seconds: () => tape ? Math.floor((performance.now() - tape.from) / 1000) : 0,
+		note: (text) => { if (tape) tape.note = text; },
+
+		async start(name) {
+			if (z.state === 'ask' || z.state === 'on' || z.state === 'save') return;
+			z.state = 'ask'; z.full = false;
+			let voice = null;
+			try {
+				voice = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true } }); // звук колонок из голоса вычитает браузер
+				z.mic = 'on';
+				voice.getAudioTracks()[0].onended = () => { z.mic = 'lost'; if (tape?.game) tape.game.gain.value = 1; }; // сами останавливаем - события нет
+			} catch (e) { z.mic = e?.name === 'NotAllowedError' ? 'denied' : 'none'; }
+			try { begin(name, voice); } catch (e) {
+				console.error('Zapis', e);
+				voice?.getTracks().forEach((t) => t.stop());
+				finish(); z.state = 'fail';
+			}
+		},
+
+		// Зовёт игра сразу после отрисовки: позже холст уже пуст. Свой холст, потому что размер кадра посреди записи менять нельзя.
+		grab() {
+			if (!tape || z.state !== 'on') return;
+			const now = performance.now();
+			if (now - tape.last < STEP) return;
+			tape.last = now;
+			const { page, pen, note } = tape, c = document.getElementById('canvas');
+			if (!c.width || !c.height) return;
+			const k = Math.min(page.width / c.width, page.height / c.height), w = Math.round(c.width * k), h = Math.round(c.height * k);
+			if (w < page.width || h < page.height) { pen.fillStyle = '#000'; pen.fillRect(0, 0, page.width, page.height); }
+			pen.drawImage(c, (page.width - w) >> 1, (page.height - h) >> 1, w, h);
+			pen.fillStyle = 'rgba(0,0,0,.6)'; pen.fillText(note, 9, page.height - 7);
+			pen.fillStyle = 'rgba(255,255,255,.75)'; pen.fillText(note, 8, page.height - 8);
+			if (now - tape.from > MOST * 1000) most();
+		},
+
+		stop() {
+			if (!tape || z.state !== 'on') return;
+			z.state = 'save';
+			if (tape.rec.state === 'inactive') give(); else tape.rec.stop();
+		},
+	};
+
+	const most = () => { if (tape && z.state === 'on') { z.full = true; z.stop(); } };
+
+	function begin(name, voice) {
+		const c = document.getElementById('canvas'), page = document.createElement('canvas');
+		page.height = HIGH; page.width = Math.min(1720, Math.max(960, Math.round(HIGH * c.width / c.height / 2) * 2));
+		const pen = page.getContext('2d', { alpha: false });
+		pen.font = '14px sans-serif';
+		const see = page.captureStream(), type = kind();
+		const ctx = [...new Set(outs.values())].find((x) => x.state === 'running') ?? [...outs.values()][0];
+		tape = { page, pen, note: '', last: 0, from: performance.now(), voice, ctx, parts: [], name, see };
+		if (ctx) {
+			const mix = ctx.createMediaStreamDestination();
+			tape.game = ctx.createGain();
+			tape.game.gain.value = voice ? GAME : 1;
+			plug.call(tape.game, mix);
+			for (const [node, of] of outs) if (of === ctx) plug.call(node, tape.game);
+			if (voice) try { tape.said = ctx.createMediaStreamSource(voice); plug.call(tape.said, mix); } catch (e) { console.error('Zapis mic', e); z.mic = 'none'; tape.game.gain.value = 1; }
+			see.addTrack(mix.stream.getAudioTracks()[0]);
+		} else if (voice) see.addTrack(voice.getAudioTracks()[0]);
+		const rec = tape.rec = new MediaRecorder(see, { mimeType: type, videoBitsPerSecond: RATE, audioBitsPerSecond: 128000 });
+		rec.ondataavailable = (e) => { if (e.data.size) tape?.parts.push(e.data); };
+		rec.onstop = give; // и когда браузер оборвал запись сам: отдаём, что успели
+		rec.onerror = (e) => console.error('Zapis', e.error ?? e);
+		rec.start(2000);
+		tape.till = setTimeout(most, MOST * 1000); // вкладку спрятали - кадров нет, а голос пишется
+		addEventListener('beforeunload', stay);
+		z.state = 'on';
+	}
+
+	function give() {
+		if (!tape) return;
+		const type = tape.rec.mimeType.split(';')[0], all = new Blob(tape.parts, { type }), name = tape.name + (type.endsWith('mp4') ? '.mp4' : '.webm');
+		finish();
+		if (!all.size) { z.state = 'fail'; return; }
+		const link = URL.createObjectURL(all);
+		const a = document.createElement('a');
+		a.href = link; a.download = name; a.style.display = 'none';
+		document.body.append(a); a.click(); a.remove();
+		setTimeout(() => URL.revokeObjectURL(link), 60000); // длинная запись - сотни мегабайт
+		z.file = name; z.size = all.size; z.state = 'done';
+	}
+
+	function finish() {
+		removeEventListener('beforeunload', stay);
+		if (!tape) return;
+		const t = tape; tape = null;
+		clearTimeout(t.till);
+		if (t.game) for (const [node, of] of outs) if (of === t.ctx) try { pull.call(node, t.game); } catch {}
+		try { t.said && pull.call(t.said); t.game && pull.call(t.game); } catch {}
+		t.voice?.getTracks().forEach((x) => x.stop()); // огонёк микрофона гаснет
+		t.see.getTracks().forEach((x) => x.stop());
+	}
+})();
+</script>
+		<meta charset="utf-8">
+		<meta name="viewport" content="width=device-width, user-scalable=no, initial-scale=1.0">
+		<title>Bloodyard</title>
+		<style>
+html, body, #canvas {
+	margin: 0;
+	padding: 0;
+	border: 0;
+}
+
+body {
+	color: white;
+	background-color: black;
+	overflow: hidden;
+	touch-action: none;
+}
+
+#canvas {
+	display: block;
+}
+
+#canvas:focus {
+	outline: none;
+}
+
+#status, #status-splash, #status-progress {
+	position: absolute;
+	left: 0;
+	right: 0;
+}
+
+#status, #status-splash {
+	top: 0;
+	bottom: 0;
+}
+
+#status {
+	background-color: #120504;
+	display: flex;
+	flex-direction: column;
+	justify-content: center;
+	align-items: center;
+	visibility: hidden;
+}
+
+#status-splash {
+	max-height: 100%;
+	max-width: 100%;
+	margin: auto;
+}
+
+#status-splash.show-image--false {
+	display: none;
+}
+
+#status-splash.fullsize--true {
+	height: 100%;
+	width: 100%;
+	object-fit: contain;
+}
+
+#status-splash.use-filter--false {
+	image-rendering: pixelated;
+}
+
+#status-progress, #status-notice {
+	display: none;
+}
+
+#status-progress {
+	bottom: 10%;
+	width: 50%;
+	margin: 0 auto;
+}
+
+#status-notice {
+	background-color: #5b3943;
+	border-radius: 0.5rem;
+	border: 1px solid #9b3943;
+	color: #e0e0e0;
+	font-family: 'Noto Sans', 'Droid Sans', Arial, sans-serif;
+	line-height: 1.3;
+	margin: 0 2rem;
+	overflow: hidden;
+	padding: 1rem;
+	text-align: center;
+	z-index: 1;
+}
+		</style>
+		<link id="-gd-engine-icon" rel="icon" type="image/png" href="index.icon.png" />
+<link rel="apple-touch-icon" href="index.apple-touch-icon.png"/>
+<meta name='robots' content='noindex'>
+<style>
+/* Экран загрузки: афиша целиком, по бокам её же размытое зарево. Картинку game/web/zagruzka.webp и шрифт кладёт build_web.sh. */
+@font-face { font-family: Zagruzka; src: url(zagruzka.ttf?v=bc0abcc660bd); }
+#status { background: #120504; overflow: hidden; justify-content: flex-end; }
+#status::before, #status::after { content: ''; position: absolute; }
+#status::before { inset: -8vmax; background: linear-gradient(#1a0604, transparent 45% 60%, #0a0302 90%), url(zagruzka.webp?v=f6c06a597687) 50% 60% / cover; filter: blur(4vmax) sepia(.7) hue-rotate(-18deg) saturate(2) brightness(.36); }
+#status::after { inset: 0; background: linear-gradient(transparent 70%, rgba(10,3,2,.92) 94%), url(zagruzka.webp?v=f6c06a597687) 50% 0 / auto 100% no-repeat; }
+@media (min-aspect-ratio: 1/1) { #status::after { -webkit-mask: linear-gradient(90deg, transparent calc(50% - 33vh), #000 calc(50% - 25vh) calc(50% + 25vh), transparent calc(50% + 33vh)); mask: linear-gradient(90deg, transparent calc(50% - 33vh), #000 calc(50% - 25vh) calc(50% + 25vh), transparent calc(50% + 33vh)); } }
+@media (max-aspect-ratio: 2/3) { #status::after { background-size: auto, cover; } }
+#status-progress, #zagruzka { z-index: 1; position: relative; bottom: auto; width: min(46vh, 78vw); box-sizing: border-box; }
+#zagruzka { margin: 0 0 1.2vh; font: clamp(14px, 2.5vh, 30px)/1.2 Zagruzka, sans-serif; color: #ffd9a0; text-align: center; text-shadow: 0 .1em 0 #2a0b06, 0 0 .5em #000; }
+#status-progress { -webkit-appearance: none; appearance: none; height: clamp(16px, 3vh, 36px); margin: 0 0 4.5vh; padding: clamp(2px, .45vh, 5px); border: clamp(2px, .35vh, 4px) solid #8d8078; border-color: #a89a90 #6d615b #4a403c #857870; border-radius: 4px; background: #1a0d0a; box-shadow: 0 0 0 2px #1c1210, 0 .6vh 2vh #000; overflow: hidden; }
+#status-progress::-webkit-progress-bar { background: #1a0d0a; }
+#status-progress::-webkit-progress-value { background: linear-gradient(#ff5a3c, #c4160f 45%, #6d0705); }
+#status-progress::-moz-progress-bar { background: linear-gradient(#ff5a3c, #c4160f 45%, #6d0705); }
+#status-notice { margin: 0 2rem 6vh; }
+/* Движок округляет размер холста вниз, и при масштабе страницы 90 или 110% справа и снизу оставалась полоска в пиксель. */
+#canvas { position: fixed; inset: 0; width: 100% !important; height: 100% !important; }
+</style>
+<script>
+// Щелчок мимо холста отнял бы у него клавиши, а в бою это пауза. Окна поверх игры и уход из вкладки не трогаем.
+addEventListener('mousedown', (e) => { if (e.target === document.body || e.target === document.documentElement) e.preventDefault(); });
+</script>
+<script>
+// Слова над полоской. Под конец движок занимает браузер на пару секунд, и надпись замирает: поэтому последняя появляется чуть раньше полной полоски.
+document.addEventListener('DOMContentLoaded', () => {
+	const bar = document.getElementById('status-progress'), line = document.createElement('div');
+	line.id = 'zagruzka';
+	bar.before(line);
+	const step = () => {
+		if (!line.isConnected) return;
+		const part = bar.hasAttribute('value') ? bar.value / bar.max : 0;
+		line.textContent = bar.style.display === 'none' ? '' : part < 0.95 ? `Завозим мертвяков: ${Math.floor(part * 100)}%` : 'Толя обувается...';
+		setTimeout(step, 50);
+	};
+	step();
+});
+</script>
+<script>
+// Каждая вкладка держит свою копию файла игрока и при записи стирает чужую, поэтому играет одна.
+// Движок не получает своих файлов, пока вкладка не дождалась очереди: так он и прочтёт уже свежую запись.
+(() => {
+	const get = window.fetch, note = document.createElement('div');
+	note.style.cssText = 'position:fixed;inset:0;z-index:9;display:flex;align-items:center;justify-content:center;padding:8vw;background:#14100f;color:#efe6cf;font:clamp(18px,3vmin,30px)/1.5 sans-serif;text-align:center;white-space:pre-line';
+	if (/Android|iPhone|iPod/.test(navigator.userAgent) || (matchMedia('(pointer: coarse)').matches && !matchMedia('(any-pointer: fine)').matches)) { // телефон: играть нечем, 90 МБ зря не качаем
+		note.textContent = `Bloodyard - игра для компьютера.
+Нужны мышь и клавиатура.
+
+Откройте эту же ссылку на компьютере, лучше в Chrome.`;
+		document.addEventListener('DOMContentLoaded', () => document.body.append(note));
+		window.fetch = () => new Promise(() => {});
+		window.bloodyardLost = () => {}; // и сама страница не обновляется, см. web/zagruzchik.js
+		return;
+	}
+	if (!navigator.locks) return;
+	note.textContent = `Bloodyard уже открыт в другой вкладке.
+Две сразу затёрли бы друг другу опыт и рекорды.
+
+Закройте ту вкладку, и игра начнётся здесь сама.`;
+	const late = setTimeout(() => document.body.append(note), 700); // своя же перезагрузка отпускает очередь не сразу
+	const turn = new Promise((go) => {
+		const start = () => { clearTimeout(late); note.remove(); window.fetch = get; go(); };
+		navigator.locks.request('bloodyard', () => { start(); return new Promise(() => {}); }).catch(start);
+	});
+	window.fetch = (...what) => turn.then(() => get(...what));
+})();
+</script>
+	</head>
+	<body>
+		<canvas id="canvas">
+			Your browser does not support the canvas tag.
+		</canvas>
+
+		<noscript>
+			Your browser does not support JavaScript.
+		</noscript>
+
+		<div id="status">
+			<img id="status-splash" class="show-image--false fullsize--true use-filter--true" src="index.png" alt="">
+			<progress id="status-progress"></progress>
+			<div id="status-notice"></div>
+		</div>
+
+		<script src="index.js?v=fd25545bd844" onerror="bloodyardLost()"></script>
+		<script>
+const GODOT_CONFIG = {"args":[],"canvasResizePolicy":2,"emscriptenPoolSize":8,"ensureCrossOriginIsolationHeaders":true,"executable":"index","experimentalVK":false,"fileSizes":{"index.pck":119451344,"index.wasm":32012415},"focusCanvas":true,"gdextensionLibs":[],"godotPoolSize":4};
+const GODOT_THREADS_ENABLED = false;
+const engine = new Engine(GODOT_CONFIG);
+
+(function () {
+	const statusOverlay = document.getElementById('status');
+	const statusProgress = document.getElementById('status-progress');
+	const statusNotice = document.getElementById('status-notice');
+
+	let initializing = true;
+	let statusMode = '';
+
+	function setStatusMode(mode) {
+		if (statusMode === mode || !initializing) {
+			return;
+		}
+		if (mode === 'hidden') {
+			statusOverlay.remove();
+			initializing = false;
+			return;
+		}
+		statusOverlay.style.visibility = 'visible';
+		statusProgress.style.display = mode === 'progress' ? 'block' : 'none';
+		statusNotice.style.display = mode === 'notice' ? 'block' : 'none';
+		statusMode = mode;
+	}
+
+	function setStatusNotice(text) {
+		while (statusNotice.lastChild) {
+			statusNotice.removeChild(statusNotice.lastChild);
+		}
+		const lines = text.split('\n');
+		lines.forEach((line) => {
+			statusNotice.appendChild(document.createTextNode(line));
+			statusNotice.appendChild(document.createElement('br'));
+		});
+	}
+
+	function displayFailureNotice(err) {
+		console.error(err);
+		if (err instanceof Error) {
+			setStatusNotice(err.message);
+		} else if (typeof err === 'string') {
+			setStatusNotice(err);
+		} else {
+			setStatusNotice('An unknown error occurred.');
+		}
+		setStatusMode('notice');
+		initializing = false;
+	}
+
+	const missing = Engine.getMissingFeatures({
+		threads: GODOT_THREADS_ENABLED,
+	});
+
+	if (missing.length !== 0) {
+		if (GODOT_CONFIG['serviceWorker'] && GODOT_CONFIG['ensureCrossOriginIsolationHeaders'] && 'serviceWorker' in navigator) {
+			let serviceWorkerRegistrationPromise;
+			try {
+				serviceWorkerRegistrationPromise = navigator.serviceWorker.getRegistration();
+			} catch (err) {
+				serviceWorkerRegistrationPromise = Promise.reject(new Error('Service worker registration failed.'));
+			}
+			// There's a chance that installing the service worker would fix the issue
+			Promise.race([
+				serviceWorkerRegistrationPromise.then((registration) => {
+					if (registration != null) {
+						return Promise.reject(new Error('Service worker already exists.'));
+					}
+					return registration;
+				}).then(() => engine.installServiceWorker()),
+				// For some reason, `getRegistration()` can stall
+				new Promise((resolve) => {
+					setTimeout(() => resolve(), 2000);
+				}),
+			]).then(() => {
+				// Reload if there was no error.
+				window.location.reload();
+			}).catch((err) => {
+				console.error('Error while registering service worker:', err);
+			});
+		} else {
+			// Display the message as usual
+			const missingMsg = 'Error\nThe following features required to run Godot projects on the Web are missing:\n';
+			displayFailureNotice(missingMsg + missing.join('\n'));
+		}
+	} else {
+		setStatusMode('progress');
+		engine.startGame({
+			'onProgress': function (current, total) {
+				if (current > 0 && total > 0) {
+					statusProgress.value = current;
+					statusProgress.max = total;
+				} else {
+					statusProgress.removeAttribute('value');
+					statusProgress.removeAttribute('max');
+				}
+			},
+		}).then(() => {
+			setStatusMode('hidden');
+		}, displayFailureNotice);
+	}
+}());
+		</script>
+	</body>
+</html>
+
